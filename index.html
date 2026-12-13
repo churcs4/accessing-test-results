@@ -137,6 +137,10 @@
           var codes = resourceCodes(item);
           return row.codes.some(function (code) { return codes.indexOf(code) !== -1; });
         }).sort(function (a, b) { return observationTime(b) - observationTime(a); });
+        if (row.label === "Blood pressure") {
+          var panels = matching.filter(function (item) { return resourceCodes(item).indexOf("85354-9") !== -1; });
+          if (panels.length) matching = panels;
+        }
         var selected = matching[0];
         var display = selected ? rowValue(row, selected, observations) : null;
         if (display) hasAny = true;

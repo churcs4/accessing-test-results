@@ -19,6 +19,8 @@
     .result { border-top: 1px solid #d8e0e6; padding-top: .75rem; }
     .result:first-child { border-top: 0; padding-top: 0; }
     .result dt { font-size: 1.05rem; }
+    .report-card { border-top: 1px solid #d8e0e6; padding-top: .85rem; margin-top: .85rem; }
+    .report-card:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
     .value { font-weight: 650; font-size: 1.15rem; }
     time, .muted { color: #405363; }
     #loading, #error, #empty { padding: .75rem; border-radius: .4rem; background: #eef3f6; }
@@ -50,6 +52,13 @@
       <h2>Recent results</h2>
       <p id="empty" hidden>The sandbox patient has no matching observations.</p>
       <dl class="results" id="results-list"></dl>
+    </section>
+    <section id="reports-section" hidden>
+      <h2>Screening Reports</h2>
+      <p id="reports-loading" role="status" hidden>Loading screening reports…</p>
+      <p id="reports-error" role="alert" hidden></p>
+      <p id="reports-empty" hidden>No screening reports were found for this patient.</p>
+      <div id="reports-list"></div>
     </section>
     <p id="sign-out-link" hidden><a href="./" id="sign-out">Sign out</a></p>
   </main>
@@ -83,13 +92,26 @@
         showIdentity(patient);
         document.getElementById("record").hidden = false;
         document.getElementById("results-section").hidden = false;
+        document.getElementById("reports-section").hidden = false;
         document.getElementById("sign-out-link").hidden = false;
-        return searchObservations(client, patientId).then(function (observations) {
-          showResults(observations);
-        }).catch(function () {
-          document.getElementById("empty").hidden = true;
-          showLoadError(new Error("We could not load your recent results. Your patient information is still available."));
-        }).then(function () {
+        document.getElementById("reports-loading").hidden = false;
+        return Promise.all([
+          searchObservations(client, patientId).then(function (observations) {
+            showResults(observations);
+            return observations;
+          }).catch(function () {
+            document.getElementById("empty").hidden = true;
+            showLoadError(new Error("We could not load your recent results. Your patient information is still available."));
+            return [];
+          }),
+          searchDiagnosticReports(client, patientId).then(function (reports) {
+            showDiagnosticReports(reports);
+            return reports;
+          }).catch(function () {
+            showDiagnosticReportError("We could not load screening reports. Your patient information is still available.");
+            return [];
+          })
+        ]).then(function () {
           document.getElementById("loading").hidden = true;
         });
       }).catch(function () {
@@ -105,6 +127,105 @@
       return client.request(query).then(function (bundle) {
         return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
       });
+    }
+
+    // Requests DiagnosticReport resources for the authorized patient; the student should see screening reports returned by the FHIR server.
+    function searchDiagnosticReports(client, patientId) {
+      var query = "DiagnosticReport?patient=" + encodeURIComponent(patientId) + "&_count=100";
+      return client.request(query).then(function (bundle) {
+        return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; }).filter(Boolean);
+      });
+    }
+
+    // Displays report name, status, date, conclusion and Observation references from each returned report; the student should see only server-provided data.
+    function showDiagnosticReports(reports) {
+      var list = document.getElementById("reports-list");
+      list.textContent = "";
+      document.getElementById("reports-loading").hidden = true;
+      document.getElementById("reports-error").hidden = true;
+      document.getElementById("reports-empty").hidden = reports.length > 0;
+      reports.forEach(function (report) {
+        var card = document.createElement("article");
+        card.className = "report-card";
+        var heading = document.createElement("h3");
+        heading.textContent = codeableText(report.code) || "Report name not recorded";
+        card.appendChild(heading);
+        var fields = [
+          ["Status", report.status || "Not recorded"],
+          ["Report date", reportDate(report) || "Not recorded"],
+          ["Conclusion or interpretation", reportConclusion(report) || "Not recorded"]
+        ];
+        var details = document.createElement("dl");
+        fields.forEach(function (field) {
+          var term = document.createElement("dt");
+          var value = document.createElement("dd");
+          term.textContent = field[0];
+          value.textContent = field[1];
+          details.appendChild(term);
+          details.appendChild(value);
+        });
+        card.appendChild(details);
+        var references = Array.isArray(report.result) ? report.result : [];
+        var refTitle = document.createElement("h4");
+        refTitle.textContent = "Associated observations";
+        card.appendChild(refTitle);
+        if (!references.length) {
+          var none = document.createElement("p");
+          none.textContent = "No Observation references recorded.";
+          card.appendChild(none);
+        } else {
+          var refList = document.createElement("ul");
+          references.forEach(function (reference) {
+            var item = document.createElement("li");
+            item.textContent = reference.display || reference.reference || "Observation reference not recorded";
+            refList.appendChild(item);
+          });
+          card.appendChild(refList);
+        }
+        list.appendChild(card);
+      });
+    }
+
+    // Shows a plain-language report retrieval error while leaving Patient and Observation content intact; the student should see the reason in the report section.
+    function showDiagnosticReportError(message) {
+      document.getElementById("reports-loading").hidden = true;
+      var error = document.getElementById("reports-error");
+      error.textContent = message;
+      error.hidden = false;
+      document.getElementById("reports-empty").hidden = true;
+    }
+
+    // Reads a report code's text, coding display or code; the student should see the server-provided report name.
+    function codeableText(codeable) {
+      if (!codeable) return "";
+      if (codeable.text) return codeable.text;
+      var codings = Array.isArray(codeable.coding) ? codeable.coding : [];
+      var coding = codings[0];
+      return coding ? (coding.display || coding.code || "") : "";
+    }
+
+    // Reads DiagnosticReport.effectiveDateTime or effectivePeriod, then issued; the student should see the most relevant report date returned by the server.
+    function reportDate(report) {
+      var effective = report.effectiveDateTime || (report.effectivePeriod && (report.effectivePeriod.start || report.effectivePeriod.end));
+      var value = effective || report.issued;
+      if (!value) return "";
+      var parsed = Date.parse(value);
+      return Number.isNaN(parsed) ? value : new Date(parsed).toLocaleDateString();
+    }
+
+    // Reads the report conclusion and interpretation coding; the student should see the wording or coding display supplied by the server.
+    function reportConclusion(report) {
+      var parts = [];
+      if (report.conclusion) parts.push(report.conclusion);
+      (Array.isArray(report.conclusionCode) ? report.conclusionCode : []).forEach(function (code) {
+        var text = codeableText(code);
+        if (text) parts.push(text);
+      });
+      (Array.isArray(report.interpretation) ? report.interpretation : []).forEach(function (code) {
+        var text = codeableText(code);
+        if (text) parts.push(text);
+      });
+      return parts.join(" · ");
     }
 
     // Reads Patient name, gender, birthDate and calculates age; the student should see these identity fields before results.
